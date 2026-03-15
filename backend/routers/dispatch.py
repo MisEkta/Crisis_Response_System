@@ -9,10 +9,36 @@ from agents.replanning_agent import replanning_agent
 router = APIRouter(prefix="/dispatch", tags=["dispatch"])
 
 
+# NOTE: /replan MUST be declared before /{incident_id} — otherwise FastAPI
+# treats the literal string "replan" as an incident_id and returns 404.
+@router.post("/replan", response_model=dict)
+async def trigger_replan(replan_req: ReplanRequest):
+    """
+    Replanning Agent: Re-evaluate dispatches when conditions change.
+    E.g., road blocked, new high-priority incident, unit unavailable.
+    """
+    active_incidents = event_queue.get_active_incidents()
+
+    action, priority_adjustments, reasoning = await replanning_agent(
+        replan_req, active_incidents
+    )
+
+    # Apply priority adjustments
+    for incident_id, new_priority in priority_adjustments.items():
+        event_queue.update_incident(incident_id, priority_score=new_priority)
+
+    return {
+        "action": action,
+        "priority_adjustments": priority_adjustments,
+        "reasoning": reasoning,
+        "incidents_affected": len(priority_adjustments)
+    }
+
+
 @router.post("/{incident_id}", response_model=DispatchResult)
 async def dispatch_incident(incident_id: str):
     """
-    Full dispatch pipeline: Resource Agent → Routing Agent → Dispatch Command.
+    Full dispatch pipeline: Resource Agent -> Routing Agent -> Dispatch Command.
     Runs all agents in sequence for a given incident.
     """
     incident = event_queue.get_incident(incident_id)
@@ -84,30 +110,6 @@ async def dispatch_incident(incident_id: str):
         resource_decision=resource_reasoning,
         routing_decision=routing_reasoning
     )
-
-
-@router.post("/replan", response_model=dict)
-async def trigger_replan(replan_req: ReplanRequest):
-    """
-    Replanning Agent: Re-evaluate dispatches when conditions change.
-    E.g., road blocked, new high-priority incident, unit unavailable.
-    """
-    active_incidents = event_queue.get_active_incidents()
-
-    action, priority_adjustments, reasoning = await replanning_agent(
-        replan_req, active_incidents
-    )
-
-    # Apply priority adjustments
-    for incident_id, new_priority in priority_adjustments.items():
-        event_queue.update_incident(incident_id, priority_score=new_priority)
-
-    return {
-        "action": action,
-        "priority_adjustments": priority_adjustments,
-        "reasoning": reasoning,
-        "incidents_affected": len(priority_adjustments)
-    }
 
 
 @router.get("/units", response_model=list)

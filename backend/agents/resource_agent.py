@@ -8,19 +8,23 @@ from typing import List, Tuple
 client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 RESOURCE_SYSTEM = """You are a Resource Allocation Agent for an emergency dispatch system.
-Given an incident and available emergency units, decide which units to assign.
+Your job is to decide WHICH units to send AND HOW MANY, based on the full emergency context.
 
-Rules:
-- ALWAYS assign at least one unit if available
-- Match unit types to incident type (fire needs fire trucks, medical needs ambulances)
-- Consider unit proximity (lower index = closer in this simulation)
-- For CRITICAL incidents, assign 2+ units if available
-- If a required unit type is unavailable, note it in reasoning
+Decision factors — read all of them carefully:
+- num_affected: scale your response to the number of people in danger
+  * 1-2 people  → typically 1 unit unless severity is critical
+  * 3-5 people  → 2 units of appropriate type
+  * 6-10 people → 2-3 units, mixed types if needed
+  * 10+ people  → 3+ units, prioritise coverage over specialisation
+- severity: critical always gets at least 2 units regardless of num_affected
+- incident type: match unit types (fire→fire_truck+ambulance, medical→ambulance, flood/collapse→rescue+ambulance, crime→police+ambulance, accident→ambulance+police)
+- description keywords: "trapped", "unconscious", "spreading", "multiple casualties", "explosion" → escalate unit count
+- If a required unit type is unavailable, substitute with the nearest available unit and note it
 
 Respond ONLY with valid JSON:
 {
   "selected_unit_ids": ["AMB-01", "FT-01"],
-  "reasoning": "Why these units were selected"
+  "reasoning": "Concise explanation referencing num_affected, severity, and description"
 }"""
 
 async def resource_agent(
@@ -51,13 +55,14 @@ Incident Details:
 - Type: {incident.type.value}
 - Severity: {incident.severity.value}
 - Priority Score: {incident.priority_score}
+- People Affected: {getattr(incident, 'num_affected', 1) or 1}
 - Location: {incident.location_name}
 - Description: {incident.description}
 
 Available Emergency Units:
 {json.dumps(units_info, indent=2)}
 
-Select the optimal units to dispatch for this incident.
+Based on the number of people affected, severity, and description — decide how many units are needed and which ones to assign.
 """
     try:
         response = await client.chat.completions.create(
@@ -85,6 +90,14 @@ Select the optimal units to dispatch for this incident.
         return selected_ids, reasoning
 
     except Exception as e:
-        # Fallback: pick first available unit
-        fallback = [candidate_units[0].id] if candidate_units else []
-        return fallback, f"Fallback assignment (AI error: {str(e)[:50]})"
+        # Fallback: rule-based scaling on num_affected + severity
+        num = getattr(incident, 'num_affected', 1) or 1
+        sev = incident.severity.value
+        if sev == 'critical' or num >= 10:
+            count = min(3, len(candidate_units))
+        elif sev == 'high' or num >= 5:
+            count = min(2, len(candidate_units))
+        else:
+            count = 1
+        fallback = [u.id for u in candidate_units[:count]]
+        return fallback, f"Fallback allocation: {count} unit(s) based on severity={sev}, num_affected={num} (AI error: {str(e)[:50]})"

@@ -127,14 +127,9 @@ const dashboard = {
     panToIncident(inc);
     if (incidentMarkers[id]) incidentMarkers[id].openPopup();
 
-    // Show dispatch button if pending
+    // Dispatch is automatic — keep manual button hidden
     const btn = document.getElementById('btn-dispatch');
-    if (inc.status === 'pending') {
-      btn.classList.add('visible');
-      btn.dataset.incidentId = id;
-    } else {
-      btn.classList.remove('visible');
-    }
+    btn.classList.remove('visible');
 
     // Draw route if dispatched
     clearRoutes();
@@ -386,12 +381,54 @@ const dashboard = {
       const card = document.querySelector(`[data-id="${incident.id}"]`);
       if (card) card.classList.add('new-flash');
 
+      // AUTO-DISPATCH: dispatch all pending incidents sorted by priority (severity + people affected)
+      await this.autoDispatchByPriority();
+
     } catch (e) {
       toast(`Error: ${e.message}`, 'error');
     }
 
     btn.textContent = 'REPORT INCIDENT';
     btn.disabled = false;
+  },
+
+  // Fetches all pending incidents, sorts by priority_score desc, dispatches in order.
+  // Higher severity and more people affected = dispatched first.
+  async autoDispatchByPriority() {
+    try {
+      const all = await api.getIncidents();
+      const pending = all
+        .filter(i => i.status === 'pending')
+        .sort((a, b) => b.priority_score - a.priority_score);
+
+      if (pending.length === 0) return;
+
+      log('info', `AUTO-DISPATCH: ${pending.length} pending incident(s) — sorted by priority`);
+
+      for (const inc of pending) {
+        try {
+          log('info', `AUTO-DISPATCH ▶ [${inc.id}] P:${inc.priority_score?.toFixed(1)} ${inc.severity.toUpperCase()} ${inc.type.toUpperCase()}`);
+          const result = await api.dispatchIncident(inc.id);
+          toast(`Auto-dispatched ${result.assigned_units.length} unit(s) → ${inc.id} (${inc.severity})`, 'success');
+          log('success', `DISPATCHED [${inc.id}] — ${result.assigned_units.map(u => u.name || u.id).join(', ')} | ETA ${Math.min(...result.estimated_response_times)} min`);
+
+          if (inc.id === this.selectedIncidentId) {
+            clearRoutes();
+            const colors = ['#00d4ff', '#ff6600', '#aa44ff', '#44ff88'];
+            result.routes.forEach((route, i) => drawRoute(route, colors[i % colors.length]));
+          }
+        } catch (err) {
+          log('error', `AUTO-DISPATCH FAILED [${inc.id}]: ${err.message}`);
+        }
+      }
+
+      await this.loadData();
+      if (this.selectedIncidentId) {
+        this.renderDetail(this.incidents[this.selectedIncidentId]);
+      }
+    } catch (e) {
+      log('error', `AUTO-DISPATCH ERROR: ${e.message}`);
+    }
   },
 };
 
